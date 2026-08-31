@@ -897,6 +897,7 @@ def test_help_unknown_and_exit_commands() -> None:
     assert handle_command("/exit", state, agent, console) is False
 
     text = output.getvalue()
+    assert "/memory [on|off]" in text
     assert "/memories" in text
     assert "don't know that command" in text
 

@@ -122,7 +122,10 @@ def show_help(console: Console) -> None:
 
     console.print("[bold]Commands[/bold]")
     console.print("  [cyan]/new[/cyan]                 Start a fresh conversation")
-    console.print("  [cyan]/memory [on|off][/cyan]     Show or change the memory mode")
+    memory_command = Text("  ")
+    memory_command.append("/memory [on|off]", style="cyan")
+    memory_command.append("     Show or change the memory mode")
+    console.print(memory_command)
     console.print("  [cyan]/memories [query][/cyan]  View relevant long-term memories")
     console.print("  [cyan]/why[/cyan]                 Show memories retrieved for the last answer")
     console.print("  [cyan]/user <name>[/cyan]         Switch to another traveler")
