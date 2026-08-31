@@ -45,6 +45,7 @@ class SessionState:
 
     session_id: str
     user_id: str
+    memory_enabled: bool = False
     last_retrieved_memories: tuple[MemoryView, ...] | None = None
 
     @classmethod
@@ -93,6 +94,27 @@ def show_session_started(state: SessionState, console: Console) -> None:
     session = Text("Session ID: ")
     session.append(state.session_id, style="cyan")
     console.print(session)
+    show_memory_status(state, console)
+
+
+def show_memory_status(state: SessionState, console: Console) -> None:
+    """Show whether Redis Agent Memory is active for conversational turns."""
+
+    line = Text("Memory: ")
+    line.append(
+        "on" if state.memory_enabled else "off",
+        style="green" if state.memory_enabled else "yellow",
+    )
+    console.print(line)
+
+
+def require_memory(state: SessionState, console: Console) -> bool:
+    """Explain how to enable memory and return whether Redis access is allowed."""
+
+    if state.memory_enabled:
+        return True
+    console.print("[yellow]Memory is off. Run /memory on to use Redis Agent Memory.[/yellow]")
+    return False
 
 
 def show_help(console: Console) -> None:
@@ -100,6 +122,7 @@ def show_help(console: Console) -> None:
 
     console.print("[bold]Commands[/bold]")
     console.print("  [cyan]/new[/cyan]                 Start a fresh conversation")
+    console.print("  [cyan]/memory [on|off][/cyan]     Show or change the memory mode")
     console.print("  [cyan]/memories [query][/cyan]  View relevant long-term memories")
     console.print("  [cyan]/why[/cyan]                 Show memories retrieved for the last answer")
     console.print("  [cyan]/user <name>[/cyan]         Switch to another traveler")
@@ -311,7 +334,32 @@ def handle_command(
         state.reset()
         show_session_started(state, console)
         return True
+    if command == "/memory":
+        mode = argument.strip().casefold()
+        if not mode:
+            show_memory_status(state, console)
+            return True
+        if mode == "off":
+            state.memory_enabled = False
+            state.last_retrieved_memories = None
+            show_memory_status(state, console)
+            return True
+        if mode == "on":
+            if not state.memory_enabled:
+                try:
+                    agent.validate_memory()
+                except TripAgentError as error:
+                    console.print(Text(str(error), style="red"))
+                    return True
+            state.memory_enabled = True
+            state.last_retrieved_memories = None
+            show_memory_status(state, console)
+            return True
+        console.print(Text("Usage: /memory [on|off]", style="yellow"))
+        return True
     if command == "/memories":
+        if not require_memory(state, console):
+            return True
         query = argument.strip()
         try:
             if query:
@@ -322,6 +370,8 @@ def handle_command(
             console.print(f"[red]{error}[/red]")
         return True
     if command == "/why":
+        if not require_memory(state, console):
+            return True
         show_why(state.last_retrieved_memories, console)
         return True
     if command == "/help":
@@ -339,9 +389,12 @@ def handle_command(
         traveler.append(user_id, style="cyan")
         console.print(traveler)
         show_session_started(state, console)
-        offer_profile_onboarding(agent, console, read_input or _read_input)
+        if state.memory_enabled:
+            offer_profile_onboarding(agent, console, read_input or _read_input)
         return True
     if command == "/onboard":
+        if not require_memory(state, console):
+            return True
         run_onboarding(agent, console, read_input or _read_input)
         return True
 
@@ -358,7 +411,6 @@ def run_repl(
     state: SessionState,
     console: Console,
     read_input: Callable[[], str] = _read_input,
-    offer_onboarding: bool = False,
 ) -> None:
     """Run the interactive chat loop."""
 
@@ -368,9 +420,6 @@ def run_repl(
     console.print(traveler)
     show_session_started(state, console)
     console.print("Type [cyan]/help[/cyan] to see the available commands.")
-
-    if offer_onboarding:
-        offer_profile_onboarding(agent, console, read_input)
 
     while True:
         try:
@@ -391,13 +440,22 @@ def run_repl(
 
         try:
             with console.status("[bold cyan]Planning your trip…[/bold cyan]", spinner="dots"):
-                reply = agent.reply(state.session_id, line)
-            state.last_retrieved_memories = reply.memories
+                reply = agent.reply(
+                    state.session_id,
+                    line,
+                    memory_enabled=state.memory_enabled,
+                )
+            state.last_retrieved_memories = reply.memories if state.memory_enabled else None
             show_reply(reply, console)
-            console.print(
-                "[dim]Saved to session memory. Redis evaluates salient details for "
-                "background promotion.[/dim]"
-            )
+            if state.memory_enabled:
+                console.print(
+                    "[dim]Saved to session memory. Redis evaluates salient details for "
+                    "background promotion.[/dim]"
+                )
+            else:
+                console.print(
+                    "[dim]Memory is off. This turn was not read from or saved to Redis.[/dim]"
+                )
         except AssistantMemoryWarning as warning:
             state.last_retrieved_memories = warning.reply.memories
             show_reply(warning.reply, console)

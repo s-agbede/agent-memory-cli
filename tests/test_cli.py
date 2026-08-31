@@ -53,6 +53,7 @@ class FakeAgent:
         rewrite_error: TripAgentError | None = None,
         save_error: TripAgentError | None = None,
         profile_check_error: TripAgentError | None = None,
+        memory_validation_error: TripAgentError | None = None,
     ) -> None:
         self.warning = warning
         self.profile_exists = profile_exists
@@ -64,14 +65,24 @@ class FakeAgent:
         self.rewrite_error = rewrite_error
         self.save_error = save_error
         self.profile_check_error = profile_check_error
+        self.memory_validation_error = memory_validation_error
         self.rewrite_calls = 0
         self.save_calls = 0
+        self.memory_validation_calls = 0
+        self.reply_memory_modes: list[bool] = []
         self.user_id = "sam"
         self.profile_check_users: list[str] = []
         self.profile_check_hook: Callable[[], None] | None = None
 
-    def reply(self, session_id: str, user_text: str) -> AgentReply:
+    def reply(
+        self,
+        session_id: str,
+        user_text: str,
+        *,
+        memory_enabled: bool = True,
+    ) -> AgentReply:
         self.messages.append((session_id, user_text))
+        self.reply_memory_modes.append(memory_enabled)
         reply = AgentReply(
             text="Try Kyoto's Nishiki Market.",
             citations=(
@@ -86,6 +97,11 @@ class FakeAgent:
         if self.warning:
             raise AssistantMemoryWarning(reply)
         return reply
+
+    def validate_memory(self) -> None:
+        self.memory_validation_calls += 1
+        if self.memory_validation_error is not None:
+            raise self.memory_validation_error
 
     def search_memories(self, query: str, limit: int = 10) -> tuple[MemoryView, ...]:
         self.memory_query = query
@@ -152,6 +168,136 @@ def test_new_command_replaces_session_but_keeps_user() -> None:
     assert state.last_retrieved_memories is None
     assert "fresh session" in output.getvalue().lower()
     assert state.session_id in output.getvalue()
+
+
+def test_new_session_state_starts_with_memory_off() -> None:
+    state = SessionState.new("sam")
+
+    assert state.memory_enabled is False
+
+
+def test_memory_command_reports_the_current_default_mode() -> None:
+    state = SessionState.new("sam")
+    agent = FakeAgent()
+    console, output = recording_console()
+
+    keep_running = handle_command("/memory", state, cast(TripAgent, agent), console)
+
+    assert keep_running is True
+    assert state.memory_enabled is False
+    assert agent.memory_validation_calls == 0
+    assert "Memory: off" in output.getvalue()
+
+
+def test_memory_command_enables_only_after_validation() -> None:
+    state = SessionState.new("sam")
+    agent = FakeAgent()
+    console, output = recording_console()
+
+    keep_running = handle_command("/memory on", state, cast(TripAgent, agent), console)
+
+    assert keep_running is True
+    assert state.memory_enabled is True
+    assert agent.memory_validation_calls == 1
+    assert "Memory: on" in output.getvalue()
+
+
+def test_memory_command_keeps_memory_off_when_validation_fails() -> None:
+    state = SessionState.new("sam")
+    agent = FakeAgent(memory_validation_error=TripAgentError("Redis validation failed [/red]."))
+    console, output = recording_console()
+
+    keep_running = handle_command("/memory on", state, cast(TripAgent, agent), console)
+
+    assert keep_running is True
+    assert state.memory_enabled is False
+    assert agent.memory_validation_calls == 1
+    assert "Redis validation failed [/red]." in output.getvalue()
+
+
+def test_memory_command_disables_memory_and_clears_the_last_receipt() -> None:
+    state = SessionState(session_id="session", user_id="sam", memory_enabled=True)
+    state.last_retrieved_memories = (MemoryView(memory_type="semantic", text="Vegetarian"),)
+    agent = FakeAgent()
+    console, output = recording_console()
+
+    keep_running = handle_command("/memory off", state, cast(TripAgent, agent), console)
+
+    assert keep_running is True
+    assert state.memory_enabled is False
+    assert state.last_retrieved_memories is None
+    assert agent.memory_validation_calls == 0
+    assert "Memory: off" in output.getvalue()
+
+
+def test_memory_command_rejects_unknown_modes_without_changing_state() -> None:
+    state = SessionState.new("sam")
+    agent = FakeAgent()
+    console, output = recording_console()
+
+    keep_running = handle_command("/memory maybe", state, cast(TripAgent, agent), console)
+
+    assert keep_running is True
+    assert state.memory_enabled is False
+    assert agent.memory_validation_calls == 0
+    assert "Usage: /memory [on|off]" in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["/memories", "/memories food", "/why", "/onboard"],
+)
+def test_redis_backed_commands_are_guarded_while_memory_is_off(command: str) -> None:
+    state = SessionState.new("sam")
+    agent = FakeAgent()
+    console, output = recording_console()
+
+    keep_running = handle_command(
+        command,
+        state,
+        cast(TripAgent, agent),
+        console,
+        read_input=lambda: "/cancel",
+    )
+
+    assert keep_running is True
+    assert agent.memory_browse_count == 0
+    assert agent.memory_query is None
+    assert agent.rewrite_calls == 0
+    assert agent.save_calls == 0
+    assert "Run /memory on" in output.getvalue()
+
+
+def test_user_command_skips_profile_access_while_memory_is_off() -> None:
+    state = SessionState(session_id="old", user_id="sam")
+    agent = FakeAgent()
+    console, _ = recording_console()
+
+    keep_running = handle_command("/user Alex", state, cast(TripAgent, agent), console)
+
+    assert keep_running is True
+    assert state.user_id == "alex"
+    assert state.session_id != "old"
+    assert agent.user_id == "alex"
+    assert agent.profile_check_users == []
+
+
+def test_repl_passes_memory_off_to_the_agent_and_explains_the_bypass() -> None:
+    state = SessionState(session_id="session", user_id="sam")
+    agent = FakeAgent()
+    console, output = recording_console()
+    responses = iter(["Plan my trip", "/exit"])
+
+    run_repl(
+        cast(TripAgent, agent),
+        state,
+        console,
+        read_input=lambda: next(responses),
+    )
+
+    assert agent.reply_memory_modes == [False]
+    assert state.last_retrieved_memories is None
+    assert "not read from or saved to Redis" in output.getvalue()
 
 
 def test_normalize_user_id_turns_display_name_into_owner_id() -> None:
@@ -411,7 +557,7 @@ def test_onboarding_reports_an_all_failed_result_without_a_success_claim() -> No
 
 
 def test_manual_onboard_command_uses_the_cancellable_onboarding_flow() -> None:
-    state = SessionState(session_id="session", user_id="sam")
+    state = SessionState(session_id="session", user_id="sam", memory_enabled=True)
     agent = FakeAgent()
     console, output = recording_console()
     responses = iter(["/cancel"])
@@ -431,7 +577,7 @@ def test_manual_onboard_command_uses_the_cancellable_onboarding_flow() -> None:
 
 
 def test_repl_explains_background_promotion_after_a_chat_turn() -> None:
-    state = SessionState(session_id="session", user_id="sam")
+    state = SessionState(session_id="session", user_id="sam", memory_enabled=True)
     console, output = recording_console()
     responses = iter(["Plan my trip", "/exit"])
 
@@ -447,54 +593,21 @@ def test_repl_explains_background_promotion_after_a_chat_turn() -> None:
     assert "promotion" in output.getvalue().lower()
 
 
-def test_first_run_starts_onboarding_without_a_confirmation_prompt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_repl_starts_without_accessing_the_travelers_profile() -> None:
     state = SessionState(session_id="session", user_id="sam")
-    console, output = recording_console()
-    onboarding_started: list[bool] = []
-    monkeypatch.setattr(
-        cli,
-        "run_onboarding",
-        lambda agent, console, read_input=None: onboarding_started.append(True),
-    )
+    agent = FakeAgent()
+    console, _ = recording_console()
 
     run_repl(
-        cast(TripAgent, FakeAgent()),
+        cast(TripAgent, agent),
         state,
         console,
         read_input=lambda: "/exit",
-        offer_onboarding=True,
     )
 
-    text = output.getvalue()
-    assert onboarding_started == [True]
-    assert "Save a travel profile" not in text
-    assert "long-term memories are still available" not in text
-
-
-def test_startup_returning_traveler_shows_profile_available_message_and_skips_onboarding(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    state = SessionState(session_id="session", user_id="sam")
-    console, output = recording_console()
-    onboarding_started: list[bool] = []
-    monkeypatch.setattr(
-        cli,
-        "run_onboarding",
-        lambda agent, console, read_input=None: onboarding_started.append(True),
-    )
-
-    run_repl(
-        cast(TripAgent, FakeAgent(profile_exists=True)),
-        state,
-        console,
-        read_input=lambda: "/exit",
-        offer_onboarding=True,
-    )
-
-    assert onboarding_started == []
-    assert "profile is available" in output.getvalue().lower()
+    assert agent.profile_check_users == []
+    assert agent.rewrite_calls == 0
+    assert agent.save_calls == 0
 
 
 def test_onboarding_skips_blank_answers() -> None:
@@ -533,7 +646,7 @@ def test_user_command_with_missing_or_invalid_name_leaves_the_active_traveler_un
 
 
 def test_user_command_switches_to_new_owner_before_checking_their_profile() -> None:
-    state = SessionState(session_id="old", user_id="sam")
+    state = SessionState(session_id="old", user_id="sam", memory_enabled=True)
     state.last_retrieved_memories = (MemoryView(memory_type="semantic", text="Vegetarian"),)
     agent = FakeAgent(profile_exists=True)
     console, output = recording_console()
@@ -565,7 +678,7 @@ def test_user_command_switches_to_new_owner_before_checking_their_profile() -> N
 
 
 def test_user_command_refreshes_the_session_for_the_same_normalized_owner() -> None:
-    state = SessionState(session_id="old", user_id="sam")
+    state = SessionState(session_id="old", user_id="sam", memory_enabled=True)
     state.last_retrieved_memories = (MemoryView(memory_type="semantic", text="Vegetarian"),)
     agent = FakeAgent(profile_exists=True)
     console, _ = recording_console()
@@ -580,7 +693,7 @@ def test_user_command_refreshes_the_session_for_the_same_normalized_owner() -> N
 
 
 def test_user_command_onboards_a_new_owner_with_the_injected_reader() -> None:
-    state = SessionState(session_id="old", user_id="sam")
+    state = SessionState(session_id="old", user_id="sam", memory_enabled=True)
     agent = FakeAgent()
     console, output = recording_console()
     responses = iter(["museums", "vegetarian", "moderate", "London"])
@@ -606,7 +719,7 @@ def test_user_command_onboards_a_new_owner_with_the_injected_reader() -> None:
 
 
 def test_user_command_can_cancel_automatic_onboarding_for_a_new_owner() -> None:
-    state = SessionState(session_id="old", user_id="sam")
+    state = SessionState(session_id="old", user_id="sam", memory_enabled=True)
     agent = FakeAgent()
     console, output = recording_console()
 
@@ -626,7 +739,7 @@ def test_user_command_can_cancel_automatic_onboarding_for_a_new_owner() -> None:
 
 
 def test_user_profile_check_failure_keeps_the_selected_owner_and_allows_manual_onboarding() -> None:
-    state = SessionState(session_id="old", user_id="sam")
+    state = SessionState(session_id="old", user_id="sam", memory_enabled=True)
     state.last_retrieved_memories = (MemoryView(memory_type="semantic", text="Vegetarian"),)
     error = TripAgentError("Profile service said [/red] unavailable.")
     agent = FakeAgent(profile_check_error=error)
@@ -663,7 +776,7 @@ def test_user_profile_check_failure_keeps_the_selected_owner_and_allows_manual_o
 
 
 def test_memories_command_browses_owner_memories_without_semantic_threshold() -> None:
-    state = SessionState(session_id="session", user_id="sam")
+    state = SessionState(session_id="session", user_id="sam", memory_enabled=True)
     agent = FakeAgent()
     console, output = recording_console()
 
@@ -677,7 +790,7 @@ def test_memories_command_browses_owner_memories_without_semantic_threshold() ->
 
 
 def test_memories_command_semantically_searches_when_query_is_supplied() -> None:
-    state = SessionState(session_id="session", user_id="sam")
+    state = SessionState(session_id="session", user_id="sam", memory_enabled=True)
     agent = FakeAgent()
     console, output = recording_console()
 
@@ -759,7 +872,7 @@ def test_show_memories_renders_friendly_kinds_separately_from_provenance() -> No
 
 
 def test_why_command_shows_memories_retrieved_for_the_last_answer() -> None:
-    state = SessionState(session_id="session", user_id="sam")
+    state = SessionState(session_id="session", user_id="sam", memory_enabled=True)
     state.last_retrieved_memories = (
         MemoryView(memory_type="semantic", text="The traveler is vegetarian.", source="direct"),
         MemoryView(memory_type="preference", text="The traveler prefers rail travel."),
@@ -823,7 +936,7 @@ def test_repl_treats_markup_in_user_id_as_plain_data() -> None:
 
 
 def test_repl_displays_answer_before_assistant_memory_warning() -> None:
-    state = SessionState(session_id="session", user_id="sam")
+    state = SessionState(session_id="session", user_id="sam", memory_enabled=True)
     console, output = recording_console()
     responses = iter(["Plan my trip", "/exit"])
 
