@@ -997,7 +997,7 @@ def test_cli_entrypoint_composes_clients_and_starts_repl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     memory = FakeMemoryContext()
-    started: list[tuple[str, str]] = []
+    started: list[tuple[str, str, bool]] = []
     monkeypatch.setattr(cli, "AgentMemory", lambda *args, **kwargs: memory)
     monkeypatch.setattr(
         cli,
@@ -1012,20 +1012,21 @@ def test_cli_entrypoint_composes_clients_and_starts_repl(
     monkeypatch.setattr(
         cli,
         "run_repl",
-        lambda agent, state, console, **kwargs: (
+        lambda agent, state, console: (
             memory.timeline.append("repl"),
-            started.append((state.user_id, state.session_id)),
+            started.append((state.user_id, state.session_id, state.memory_enabled)),
         ),
     )
 
     result = CliRunner().invoke(app, env=VALID_ENV)
 
     assert result.exit_code == 0
-    assert memory.health_called is True
-    assert memory.list_sessions_limits == [1]
-    assert memory.list_sessions_include_all == [True]
-    assert memory.timeline == ["health", "list_sessions", "openai", "prompt", "repl"]
+    assert memory.health_called is False
+    assert memory.list_sessions_limits == []
+    assert memory.list_sessions_include_all == []
+    assert memory.timeline == ["openai", "prompt", "repl"]
     assert started and started[0][0] == "maya"
+    assert started[0][2] is False
 
 
 def test_cli_entrypoint_reports_invalid_configuration() -> None:
@@ -1039,10 +1040,33 @@ def test_cli_entrypoint_reports_invalid_configuration() -> None:
     assert "REDIS_AGENT_MEMORY_API_KEY" in result.stdout
 
 
-def test_cli_entrypoint_reports_redis_health_failure(
+@pytest.mark.parametrize(
+    ("health_error", "list_sessions_error"),
+    [
+        (httpx.ConnectError("offline"), None),
+        (
+            None,
+            errors.AgentMemoryError(
+                "invalid store",
+                httpx.Response(
+                    404,
+                    request=httpx.Request("GET", "https://memory.example.com"),
+                ),
+                "invalid store",
+            ),
+        ),
+    ],
+    ids=["health-error", "store-error"],
+)
+def test_cli_entrypoint_defers_redis_validation(
     monkeypatch: pytest.MonkeyPatch,
+    health_error: Exception | None,
+    list_sessions_error: Exception | None,
 ) -> None:
-    memory = FakeMemoryContext(httpx.ConnectError("offline"))
+    memory = FakeMemoryContext(
+        health_error=health_error,
+        list_sessions_error=list_sessions_error,
+    )
     monkeypatch.setattr(cli, "AgentMemory", lambda *args, **kwargs: memory)
     monkeypatch.setattr(
         cli,
@@ -1057,63 +1081,16 @@ def test_cli_entrypoint_reports_redis_health_failure(
     monkeypatch.setattr(
         cli,
         "run_repl",
-        lambda *args, **kwargs: memory.timeline.append("repl"),
+        lambda agent, state, console: memory.timeline.append("repl"),
     )
 
     result = CliRunner().invoke(app, env=VALID_ENV)
 
-    assert result.exit_code == 1
-    assert "Couldn't connect to Redis Agent Memory" in result.stdout
+    assert result.exit_code == 0
+    assert memory.health_called is False
     assert memory.list_sessions_limits == []
     assert memory.list_sessions_include_all == []
-    assert memory.timeline == ["health"]
-
-
-@pytest.mark.parametrize(
-    "list_sessions_error",
-    [
-        errors.AgentMemoryError(
-            "invalid store",
-            httpx.Response(
-                404,
-                request=httpx.Request("GET", "https://memory.example.com"),
-            ),
-            "invalid store",
-        ),
-        errors.NoResponseError(),
-        httpx.ConnectError("offline"),
-    ],
-    ids=["agent-memory-error", "no-response", "request-error"],
-)
-def test_cli_entrypoint_reports_store_validation_failure(
-    monkeypatch: pytest.MonkeyPatch,
-    list_sessions_error: Exception,
-) -> None:
-    memory = FakeMemoryContext(list_sessions_error=list_sessions_error)
-    monkeypatch.setattr(cli, "AgentMemory", lambda *args, **kwargs: memory)
-    monkeypatch.setattr(
-        cli,
-        "OpenAI",
-        lambda *args, **kwargs: memory.timeline.append("openai") or object(),
-    )
-    monkeypatch.setattr(
-        cli,
-        "prompt_for_user_id",
-        lambda console, default: memory.timeline.append("prompt") or "maya",
-    )
-    monkeypatch.setattr(
-        cli,
-        "run_repl",
-        lambda *args, **kwargs: memory.timeline.append("repl"),
-    )
-
-    result = CliRunner().invoke(app, env=VALID_ENV)
-
-    assert result.exit_code == 1
-    assert "Couldn't validate Redis Agent Memory Store ID" in result.stdout
-    assert memory.list_sessions_limits == [1]
-    assert memory.list_sessions_include_all == [True]
-    assert memory.timeline == ["health", "list_sessions"]
+    assert memory.timeline == ["openai", "prompt", "repl"]
 
 
 def test_cli_entrypoint_reports_openai_initialization_failure(
@@ -1132,3 +1109,5 @@ def test_cli_entrypoint_reports_openai_initialization_failure(
     assert result.exit_code == 1
     assert "Couldn't initialize OpenAI" in result.stdout
     assert not isinstance(result.exception, OpenAIError)
+    assert memory.health_called is False
+    assert memory.list_sessions_limits == []
