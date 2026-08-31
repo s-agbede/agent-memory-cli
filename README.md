@@ -47,16 +47,22 @@ REDIS_AGENT_MEMORY_API_KEY=replace-with-your-agent-memory-api-key
 uv run trip-agent
 ```
 
-The CLI checks the Redis service, then asks for a traveler name. A new traveler gets four profile
-questions; a returning one is greeted and skips them. Enter the same traveler name on a later run
-to pick up that traveler's long-term memory.
+The CLI asks for a traveler name and starts with memory off. In this mode, each message goes to the
+LLM by itself: the app performs no Redis reads or writes and supplies no earlier conversation
+history. Run `/memory on` to validate the configured Redis service and enable session and long-term
+memory. Run `/onboard` if you want to create or update the active traveler's explicit profile.
+
+Enter the same traveler name on a later run, enable memory, and the agent can pick up that
+traveler's long-term memory.
 
 ## What it does
 
-- **Onboards you directly.** Four profile questions are rewritten into concise facts and written
-  straight to long-term memory, then read back and verified — so there is no cold start.
-- **Remembers across restarts.** Each turn is stored as a session event; Redis promotes durable
-  facts from the conversation in the background.
+- **Provides a stateless control.** Memory is off by default, making the difference between the
+  bare LLM and the memory-backed agent visible in the same terminal session.
+- **Onboards you directly.** Four optional profile questions are rewritten into concise facts and
+  written straight to long-term memory, then read back and verified — so there is no cold start.
+- **Remembers across restarts when enabled.** Each turn is stored as a session event; Redis
+  promotes durable facts from the conversation in the background.
 - **Grounds every reply in your profile,** then adds relevant semantic and episodic recall on top.
 - **Searches the web** through the Responses API's built-in `web_search`, with citations as
   clickable terminal links.
@@ -67,6 +73,7 @@ to pick up that traveler's long-term memory.
 
 | Command | Behavior |
 | --- | --- |
+| `/memory [on\|off]` | Show or change memory mode. Memory off is a true Redis bypass. |
 | `/memories` | Browse this traveler's saved long-term memories, unranked. |
 | `/memories food preferences` | Semantically search this traveler's memories. |
 | `/why` | Show the memories retrieved for the most recent answer. |
@@ -78,8 +85,13 @@ to pick up that traveler's long-term memory.
 
 ## How memory works
 
-Two things write to memory. The app writes **direct** facts it already trusts, like your
-onboarding profile. Redis promotes **learned** facts out of session history on its own.
+Memory mode controls the entire Redis path. With memory off, the current message goes directly to
+the LLM with no Redis reads, writes, session history, long-term recall, or trip-plan checks. Turning
+memory off does not delete anything already stored. With memory on, the existing session and
+long-term-memory behaviour resumes.
+
+When memory is on, two things write to memory. The app writes **direct** facts it already trusts,
+like your onboarding profile. Redis promotes **learned** facts out of session history on its own.
 
 That distinction is the one thing to know while using the demo, because it governs timing.
 Extraction is asynchronous and eventually consistent, so a preference you mention in chat will

@@ -55,6 +55,8 @@ class FakeMemory:
         trip_write_error: Exception | None = None,
         trip_plan_lookup_error: Exception | None = None,
         add_errors: dict[int, Exception] | None = None,
+        health_error: Exception | None = None,
+        list_sessions_error: Exception | None = None,
     ) -> None:
         self.timeline = timeline
         self.fail_add_number = fail_add_number
@@ -78,8 +80,23 @@ class FakeMemory:
         self.trip_write_error = trip_write_error
         self.trip_plan_lookup_error = trip_plan_lookup_error
         self.add_errors = add_errors or {}
+        self.health_error = health_error
+        self.list_sessions_error = list_sessions_error
         self.add_count = 0
         self.calls: list[Call] = []
+
+    def health(self) -> object:
+        self.timeline.append("memory.health")
+        if self.health_error is not None:
+            raise self.health_error
+        return object()
+
+    def list_sessions(self, *, limit: int, include_all: bool) -> object:
+        self.timeline.append("memory.list_sessions")
+        self.calls.append(Call("list_sessions", {"limit": limit, "include_all": include_all}))
+        if self.list_sessions_error is not None:
+            raise self.list_sessions_error
+        return object()
 
     def add_session_event(self, **kwargs: object) -> object:
         self.timeline.append("memory.add_session_event")
@@ -294,6 +311,64 @@ def test_reply_stores_user_loads_context_calls_web_search_and_stores_assistant()
     assert reply.text == "Kyoto has lovely vegetarian options."
     assert reply.memories == (MemoryView(memory_type="preference", text="Sam is vegetarian."),)
     assert memory.calls[-1].kwargs["role"] is models.MessageRole.ASSISTANT
+
+
+def test_reply_without_memory_calls_only_openai_with_the_current_message() -> None:
+    timeline: list[str] = []
+    memory = FakeMemory(timeline)
+    openai = FakeOpenAI(timeline)
+    agent = make_agent(memory, openai)
+
+    reply = agent.reply(
+        session_id="session-1",
+        user_text="Where should I go?",
+        memory_enabled=False,
+    )
+
+    assert timeline == ["openai.responses.create"]
+    assert openai.responses.kwargs is not None
+    assert openai.responses.kwargs["input"] == [
+        {
+            "type": "message",
+            "role": "user",
+            "content": "Where should I go?",
+        }
+    ]
+    assert openai.responses.kwargs["tools"] == [{"type": "web_search"}]
+    assert reply.memories == ()
+
+
+def test_validate_memory_checks_service_before_store_access() -> None:
+    timeline: list[str] = []
+    memory = FakeMemory(timeline)
+    agent = make_agent(memory, FakeOpenAI(timeline))
+
+    agent.validate_memory()
+
+    assert timeline == ["memory.health", "memory.list_sessions"]
+    assert memory.calls[-1] == Call("list_sessions", {"limit": 1, "include_all": True})
+
+
+def test_validate_memory_reports_health_failure_without_checking_store() -> None:
+    timeline: list[str] = []
+    memory = FakeMemory(timeline, health_error=httpx.ConnectError("offline"))
+    agent = make_agent(memory, FakeOpenAI(timeline))
+
+    with pytest.raises(TripAgentError, match="connect to Redis Agent Memory"):
+        agent.validate_memory()
+
+    assert timeline == ["memory.health"]
+
+
+def test_validate_memory_reports_store_access_failure() -> None:
+    timeline: list[str] = []
+    memory = FakeMemory(timeline, list_sessions_error=errors.NoResponseError())
+    agent = make_agent(memory, FakeOpenAI(timeline))
+
+    with pytest.raises(TripAgentError, match="validate Redis Agent Memory Store ID"):
+        agent.validate_memory()
+
+    assert timeline == ["memory.health", "memory.list_sessions"]
 
 
 def test_reply_combines_direct_profile_with_semantic_recall_without_duplicates() -> None:
