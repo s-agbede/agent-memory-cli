@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 from openai import OpenAI, OpenAIError
+from openai.types.responses.response_input_param import ResponseInputParam
 from redis_agent_memory import AgentMemory, errors, models
 from redis_agent_memory.models.creatememoryrecord import CreateMemoryRecordTypedDict
 
@@ -128,8 +129,38 @@ class TripAgent:
 
         self.user_id = user_id
 
-    def reply(self, session_id: str, user_text: str) -> AgentReply:
-        """Generate and store one conversational turn."""
+    def validate_memory(self) -> None:
+        """Confirm that the configured Agent Memory service and store are accessible."""
+
+        try:
+            self.memory.health()
+        except MEMORY_EXCEPTIONS as error:
+            raise TripAgentError(
+                "Couldn't connect to Redis Agent Memory. Check "
+                "REDIS_AGENT_MEMORY_ENDPOINT and API connectivity."
+            ) from error
+        try:
+            self.memory.list_sessions(limit=1, include_all=True)
+        except MEMORY_EXCEPTIONS as error:
+            raise TripAgentError(
+                "Couldn't validate Redis Agent Memory Store ID. Check "
+                "REDIS_AGENT_MEMORY_STORE_ID and API access."
+            ) from error
+
+    def reply(
+        self,
+        session_id: str,
+        user_text: str,
+        *,
+        memory_enabled: bool = True,
+    ) -> AgentReply:
+        """Generate one turn, optionally using and updating Redis Agent Memory."""
+
+        if not memory_enabled:
+            model_input: ResponseInputParam = [
+                {"type": "message", "role": "user", "content": user_text}
+            ]
+            return self._request_reply(model_input, ())
 
         self._add_event(
             session_id=session_id,
@@ -180,23 +211,9 @@ class TripAgent:
             if not matches:
                 self._save_trip_plan(proposed_plan)
 
-        try:
-            response = self.openai.responses.create(
-                model=self.model,
-                instructions=SYSTEM_PROMPT,
-                tools=[{"type": "web_search"}],
-                input=build_model_input(session, memories),
-            )
-        except OpenAIError as error:
-            raise TripAgentError("I couldn't get a response from OpenAI.") from error
-
-        if not response.output_text.strip():
-            raise TripAgentError("OpenAI returned an empty response.")
-
-        reply = AgentReply(
-            text=response.output_text,
-            citations=extract_citations(response),
-            memories=_memory_views(memories),
+        reply = self._request_reply(
+            build_model_input(session, memories),
+            _memory_views(memories),
         )
         try:
             self._add_event(
@@ -209,6 +226,30 @@ class TripAgent:
         except TripAgentError as error:
             raise AssistantMemoryWarning(reply) from error
         return reply
+
+    def _request_reply(
+        self,
+        model_input: ResponseInputParam,
+        memories: tuple[MemoryView, ...],
+    ) -> AgentReply:
+        """Request one OpenAI response using already-assembled model input."""
+
+        try:
+            response = self.openai.responses.create(
+                model=self.model,
+                instructions=SYSTEM_PROMPT,
+                tools=[{"type": "web_search"}],
+                input=model_input,
+            )
+        except OpenAIError as error:
+            raise TripAgentError("I couldn't get a response from OpenAI.") from error
+        if not response.output_text.strip():
+            raise TripAgentError("OpenAI returned an empty response.")
+        return AgentReply(
+            text=response.output_text,
+            citations=extract_citations(response),
+            memories=memories,
+        )
 
     def search_memories(self, query: str, limit: int = 10) -> tuple[MemoryView, ...]:
         """Search this traveler's long-term memories for display."""
