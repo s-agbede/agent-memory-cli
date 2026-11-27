@@ -11,11 +11,11 @@ You need Python 3.12+ and [`uv`](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/<your-username>/agent-memory-cli.git
 cd agent-memory-cli
-uv sync --all-groups --locked
+uv sync --all-groups --extra livekit --locked
 cp .env.example .env   # then fill in your own credentials
 ```
 
-See the [README](README.md#install-and-configure) for what each environment variable means and how
+See the [README](README.md#quickstart) for what each environment variable means and how
 to provision a Redis Cloud Agent Memory service.
 
 ## Development workflow
@@ -23,16 +23,16 @@ to provision a Redis Cloud Agent Memory service.
 Run the full check suite before opening a pull request:
 
 ```bash
-uv run pytest
-uv run ruff format --check .
-uv run ruff check .
-uv run mypy src
+uv run --extra livekit pytest
+uv run --extra livekit ruff format --check .
+uv run --extra livekit ruff check .
+uv run --extra livekit mypy src
 ```
 
-All four must pass. CI runs exactly these commands on every pull request.
+All four must pass. CI runs these commands and verifies a base install without LiveKit.
 
 The default test suite never calls Redis or OpenAI. To exercise the real read-only Redis
-health check:
+health check (voice tests use local HTTP transports and never open the microphone):
 
 ```bash
 RUN_REDIS_INTEGRATION=1 uv run pytest tests/test_integration.py -v

@@ -123,11 +123,13 @@ class TripAgent:
         self.openai = openai
         self.model = model
         self.user_id = user_id
+        self._direct_profile: object | None = None
 
     def set_user(self, user_id: str) -> None:
         """Use the existing SDK clients for a different active traveler."""
 
         self.user_id = user_id
+        self._direct_profile = None
 
     def validate_memory(self) -> None:
         """Confirm that the configured Agent Memory service and store are accessible."""
@@ -172,11 +174,14 @@ class TripAgent:
 
         try:
             session = self.memory.get_session_memory(session_id=session_id)
-            profile = self.memory.search_long_term_memory(request=self._profile_request(limit=100))
+            if self._direct_profile is None:
+                self._direct_profile = self.memory.search_long_term_memory(
+                    request=self._profile_request(limit=100)
+                )
             recalled = self.memory.search_long_term_memory(
                 request=self._memory_request(user_text, limit=5)
             )
-            memories = _merge_memory_results(profile, recalled)
+            memories = _merge_memory_results(self._direct_profile, recalled)
         except MEMORY_EXCEPTIONS as error:
             raise TripAgentError("I couldn't load your Redis Agent Memory context.") from error
 
@@ -404,6 +409,7 @@ class TripAgent:
         created = set(created_categories)
         updated = set(updated_categories)
         failed = set(failed_categories)
+        self._direct_profile = None
         return ProfileSaveResult(
             created_categories=tuple(fact.category for fact in facts if fact.category in created),
             updated_categories=tuple(fact.category for fact in facts if fact.category in updated),
@@ -714,17 +720,21 @@ def _trip_plan_from_memory(text: object) -> TripPlan | None:
 
 
 def _may_describe_dated_trip(text: str) -> bool:
-    """Avoid a date-extraction model call when a turn contains no date-like language."""
+    """Run date extraction only for an explicit, future-trip planning request."""
 
-    return bool(
-        re.search(
-            r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
-            r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|"
-            r"dec(?:ember)?|20\d{2}|next\s+(?:week|month|year)|this\s+(?:week|month|year))\b",
-            text,
-            flags=re.IGNORECASE,
-        )
+    has_date = re.search(
+        r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+        r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|"
+        r"dec(?:ember)?|20\d{2}|next\s+(?:week|month|year)|this\s+(?:week|month|year))\b",
+        text,
+        flags=re.IGNORECASE,
     )
+    has_plan_intent = re.search(
+        r"\b(?:plan(?:ning|ned)?|book(?:ing|ed)?|trip(?:s)?|travel(?:ling|ing)?|going)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return bool(has_date and has_plan_intent)
 
 
 def _conflict_message(proposed: TripPlan, existing: TripPlan) -> str:

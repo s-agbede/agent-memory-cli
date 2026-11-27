@@ -6,13 +6,14 @@
 [![Checked with mypy](https://img.shields.io/badge/mypy-strict-2a6db2.svg)](https://mypy-lang.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-A trip recommendation agent that remembers you between runs — five small Python modules, no
-infrastructure of its own.
+A trip recommendation agent with text and optional LiveKit voice interfaces that can remember
+you between conversations.
 
 It is a working demo of the
 [Redis Agent Memory Python SDK](https://redis.io/docs/latest/develop/ai/context-engine/agent-memory/python-sdk-quickstart/):
-Redis supplies session and long-term memory, and the OpenAI Responses API writes the answer using
-its built-in web search. No adapter, no MCP layer, no custom search client, no local Docker stack.
+Redis supplies session and long-term memory. The text CLI uses OpenAI Responses with built-in web
+search; the optional voice agent uses a LiveKit speech pipeline and a reusable async memory
+component. Neither interface needs an additional application server or local datastore.
 
 ## Quickstart
 
@@ -40,7 +41,7 @@ REDIS_AGENT_MEMORY_STORE_ID=replace-with-your-store-id
 REDIS_AGENT_MEMORY_API_KEY=replace-with-your-agent-memory-api-key
 ```
 
-`OPENAI_MODEL` (default `gpt-5.5`) and `TRIP_AGENT_USER_ID` (default `traveler`) are optional.
+`OPENAI_MODEL` (default `gpt-5.4-mini`) and `TRIP_AGENT_USER_ID` (default `traveler`) are optional.
 `.env` is gitignored; keep it that way.
 
 ```bash
@@ -54,6 +55,24 @@ memory. Run `/onboard` if you want to create or update the active traveler's exp
 
 Enter the same traveler name on a later run, enable memory, and the agent can pick up that
 traveler's long-term memory.
+
+## Voice with LiveKit
+
+With the OpenAI and Redis settings above configured, speak to the agent locally:
+
+```bash
+uv sync --extra livekit --locked
+VOICE_MEMORY_ENABLED=true uv run --extra livekit trip-agent-voice console
+```
+
+Console mode uses `TRIP_AGENT_USER_ID` for the traveler and needs no LiveKit Cloud credentials.
+The voice agent recalls profiles saved by the text CLI and stores committed conversation turns
+for Redis's background memory extraction. Voice memory is opt-in and the greeting announces its
+status; voice mode retains in-call history even with persistent memory off.
+
+See **[the LiveKit guide](docs/livekit.md)** for room workers, a two-call demo, settings, and how to
+use `MemoryAgent` or `RedisConversationMemory` in your own LiveKit agents. The voice example uses
+short spoken replies and does not provide the text CLI's web search or slash commands.
 
 ## What it does
 
@@ -119,13 +138,15 @@ details, recovery codes, or booking confirmation codes.** See [SECURITY.md](SECU
 ## Development
 
 ```bash
-uv run pytest
-uv run ruff format --check .
-uv run ruff check .
-uv run mypy src
+uv sync --all-groups --extra livekit --locked
+uv run --extra livekit pytest
+uv run --extra livekit ruff format --check .
+uv run --extra livekit ruff check .
+uv run --extra livekit mypy src
 ```
 
-CI runs exactly these four. The default suite never calls Redis or OpenAI. To exercise the real
+CI runs these four checks with the voice extra and also tests the base install. Voice tests skip
+when the optional dependencies are absent. The default suite never calls Redis or OpenAI. To exercise the real
 read-only Redis health check:
 
 ```bash
@@ -139,6 +160,11 @@ src/trip_agent/
   config.py       Pydantic Settings loaded from .env
   prompt.py       System instructions and context assembly
   formatting.py   Rich rendering, including citation links
+  livekit_memory.py  Reusable async Redis recall and ordered transcript persistence
+  livekit_agent.py   LiveKit turn hook and committed-message adapter
+  voice_config.py    Voice settings and trusted room identity validation
+  voice.py          Runnable LiveKit trip agent and resource lifecycle
+  voice_cli.py      Optional voice command entry point
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute. Released under the [MIT License](LICENSE).

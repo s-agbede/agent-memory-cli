@@ -27,18 +27,31 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --all-groups --locked
+        run: uv sync --all-groups --extra livekit --locked
 
       - name: Check formatting
-        run: uv run ruff format --check .
+        run: uv run --extra livekit ruff format --check .
 
       - name: Lint
-        run: uv run ruff check .
+        run: uv run --extra livekit ruff check .
 
       - name: Type-check
-        run: uv run mypy src
+        run: uv run --extra livekit mypy src
 
       # The default suite stubs OpenAI and Redis, so no secrets are needed here.
       # The opt-in Redis integration test is gated behind RUN_REDIS_INTEGRATION.
       - name: Test
-        run: uv run pytest
+        run: uv run --extra livekit pytest
+
+  base-install:
+    name: Text CLI without voice dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install 3.12
+      - run: uv sync --all-groups --locked
+      - run: uv run pytest
+      - run: uv run trip-agent --help
+      - name: Verify LiveKit is optional
+        run: uv run python -c "import importlib.util; assert importlib.util.find_spec('livekit') is None"

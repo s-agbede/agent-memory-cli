@@ -313,6 +313,31 @@ def test_reply_stores_user_loads_context_calls_web_search_and_stores_assistant()
     assert memory.calls[-1].kwargs["role"] is models.MessageRole.ASSISTANT
 
 
+def test_reply_reuses_the_direct_profile_for_follow_up_turns() -> None:
+    timeline: list[str] = []
+    memory = FakeMemory(timeline)
+    openai = FakeOpenAI(
+        timeline,
+        texts=["Try Porto.", "Try Copenhagen."],
+    )
+    agent = make_agent(memory, openai)
+
+    agent.reply(session_id="session-1", user_text="Where should I go?")
+    agent.reply(session_id="session-1", user_text="What about a city break?")
+
+    profile_searches = [
+        call
+        for call in memory.calls
+        if call.name == "search_long_term_memory"
+        and cast(dict[str, object], call.kwargs["request"]).get("filter_")
+        == {
+            "owner_id": {"eq": "sam"},
+            "namespace": {"eq": "profile"},
+        }
+    ]
+    assert len(profile_searches) == 1
+
+
 def test_reply_without_memory_calls_only_openai_with_the_current_message() -> None:
     timeline: list[str] = []
     memory = FakeMemory(timeline)
@@ -390,10 +415,7 @@ def test_reply_combines_direct_profile_with_semantic_recall_without_duplicates()
         profile_items=[origin],
         semantic_items=[origin, learned],
     )
-    openai = FakeOpenAI(
-        timeline,
-        texts=['{"is_trip_plan":false}', "Try Ghent from Glasgow."],
-    )
+    openai = FakeOpenAI(timeline, text="Try Ghent from Glasgow.")
     agent = make_agent(memory, openai)
 
     reply = agent.reply(
@@ -436,6 +458,31 @@ def test_reply_combines_direct_profile_with_semantic_recall_without_duplicates()
             memory_type="episodic",
             text="The traveler enjoyed a slow rail journey.",
         ),
+    )
+
+
+def test_reply_does_not_classify_a_broad_date_reference_as_a_trip_plan() -> None:
+    timeline: list[str] = []
+    memory = FakeMemory(timeline)
+    openai = FakeOpenAI(timeline, text="Try Porto for a historic coastal break.")
+    agent = make_agent(memory, openai)
+
+    reply = agent.reply(
+        session_id="session-1",
+        user_text="I have five days off in September. Where should I go?",
+    )
+
+    assert reply.text == "Try Porto for a historic coastal break."
+    assert len(openai.responses.calls) == 1
+    assert openai.responses.calls[0]["tools"] == [{"type": "web_search"}]
+    assert not any(
+        call.name == "search_long_term_memory"
+        and cast(dict[str, object], call.kwargs["request"]).get("filter_")
+        == {
+            "owner_id": {"eq": "sam"},
+            "namespace": {"eq": "trip-plans"},
+        }
+        for call in memory.calls
     )
 
 
