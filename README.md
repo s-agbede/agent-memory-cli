@@ -1,80 +1,68 @@
 # Trip Agent CLI
 
-[![CI](https://github.com/s-agbede/agent-memory-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/s-agbede/agent-memory-cli/actions/workflows/ci.yml)
+[![CI](https://github.com/s-agbede/agent-memory-cli/actions/workflows/ci.yml/badge.svg?branch=feat%2Flivekit-voice)](https://github.com/s-agbede/agent-memory-cli/actions/workflows/ci.yml?query=branch%3Afeat%2Flivekit-voice)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Checked with mypy](https://img.shields.io/badge/mypy-strict-2a6db2.svg)](https://mypy-lang.org/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-A trip recommendation agent with text and optional LiveKit voice interfaces that can remember
-you between conversations.
-
-It is a working demo of the
-[Redis Agent Memory Python SDK](https://redis.io/docs/latest/develop/ai/context-engine/agent-memory/python-sdk-quickstart/):
-Redis supplies session and long-term memory. The text CLI uses OpenAI Responses with built-in web
-search; the optional voice agent uses a LiveKit speech pipeline and a reusable async memory
-component. Neither interface needs an additional application server or local datastore.
+A trip adviser you can talk to through LiveKit or use from a text CLI. Try a voice call with an
+OpenAI API key, then add Redis Agent Memory to recall travel preferences across calls.
 
 ## Quickstart
 
-You need Python 3.12+, [`uv`](https://docs.astral.sh/uv/), an OpenAI API key, and a Redis Cloud
-Agent Memory service.
+### Voice with LiveKit
 
-Create the Agent Memory service with the
-[Redis Cloud setup guide](https://redis.io/docs/latest/operate/rc/context-engine/agent-memory/create-service/).
-From its Configuration tab, copy the HTTPS endpoint and Store ID, and save the API key when it is
-shown — Redis displays it only once.
+You'll need Python 3.12+, [uv](https://docs.astral.sh/uv/), an OpenAI API key, and a microphone
+and speakers. The local console runs without a LiveKit Cloud account or a Redis service.
 
 ```bash
-git clone https://github.com/s-agbede/agent-memory-cli.git
+git clone --branch feat/livekit-voice https://github.com/s-agbede/agent-memory-cli.git
 cd agent-memory-cli
-uv sync --all-groups --locked
+uv sync --extra livekit --locked
 cp .env.example .env
 ```
 
-Fill in `.env`:
+Set `OPENAI_API_KEY` in `.env`, then start the adviser:
+
+```bash
+uv run --extra livekit trip-agent-voice console
+```
+
+Allow microphone access when prompted. The adviser should greet you and say that persistent
+memory is off. Try “Where could I go for a quiet weekend from Glasgow?” Press Ctrl+C to end
+the call.
+
+### Remember preferences across calls
+
+[Create a Redis Agent Memory service](https://redis.io/docs/latest/operate/iris/agent-memory/create-service/).
+Copy its HTTPS endpoint and Store ID from the Configuration tab and create an API key for the
+service. Set these values in the same `.env`:
 
 ```dotenv
-OPENAI_API_KEY=replace-with-your-openai-api-key
 REDIS_AGENT_MEMORY_ENDPOINT=https://replace-with-your-agent-memory-endpoint
 REDIS_AGENT_MEMORY_STORE_ID=replace-with-your-store-id
-REDIS_AGENT_MEMORY_API_KEY=replace-with-your-agent-memory-api-key
+REDIS_AGENT_MEMORY_API_KEY=replace-with-your-redis-api-key
+VOICE_MEMORY_ENABLED=true
+TRIP_AGENT_USER_ID=maya
 ```
 
-`OPENAI_MODEL` (default `gpt-5.4-mini`) and `TRIP_AGENT_USER_ID` (default `traveler`) are optional.
-`.env` is gitignored; keep it that way.
+1. Run `uv run --extra livekit trip-agent-voice console` again. The greeting should say that
+   persistent memory is on. Say “I prefer vegan food and quiet museums. I usually travel from Glasgow.”
+2. End the call with Ctrl+C and allow time for the store's background extraction to run.
+3. Start a new call with the same command and traveler ID. Ask “What would you recommend for a
+   city break?” Listen for the preferences you gave in the first call.
 
-```bash
-uv run trip-agent
-```
+The [LiveKit guide](docs/livekit.md) covers how recall works, how to connect a LiveKit room,
+and how to add the memory component to another agent.
 
-The CLI asks for a traveler name and starts with memory off. In this mode, each message goes to the
-LLM by itself: the app performs no Redis reads or writes and supplies no earlier conversation
-history. Run `/memory on` to validate the configured Redis service and enable session and long-term
-memory. Run `/onboard` if you want to create or update the active traveler's explicit profile.
+### Use the text CLI
 
-Enter the same traveler name on a later run, enable memory, and the agent can pick up that
-traveler's long-term memory.
+With the OpenAI and Redis credentials configured in `.env`, run `uv run trip-agent`. Enter a
+traveler name, then use `/memory on` to enable Redis. Use `/onboard` to save a profile for
+immediate recall. Enter the same name on a later run to retrieve it again.
 
-## Voice with LiveKit
-
-With the OpenAI and Redis settings above configured, speak to the agent locally:
-
-```bash
-uv sync --extra livekit --locked
-VOICE_MEMORY_ENABLED=true uv run --extra livekit trip-agent-voice console
-```
-
-Console mode uses `TRIP_AGENT_USER_ID` for the traveler and needs no LiveKit Cloud credentials.
-The voice agent recalls profiles saved by the text CLI and stores committed conversation turns
-for Redis's background memory extraction. Voice memory is opt-in and the greeting announces its
-status; voice mode retains in-call history even with persistent memory off.
-
-See **[the LiveKit guide](docs/livekit.md)** for room workers, a two-call demo, settings, and how to
-use `MemoryAgent` or `RedisConversationMemory` in your own LiveKit agents. The voice example uses
-short spoken replies and does not provide the text CLI's web search or slash commands.
-
-## What it does
+## Text CLI features
 
 - **Provides a stateless control.** Memory is off by default, making the difference between the
   bare LLM and the memory-backed agent visible in the same terminal session.
@@ -104,7 +92,7 @@ short spoken replies and does not provide the text CLI's web search or slash com
 
 ## How memory works
 
-Memory mode controls the entire Redis path. With memory off, the current message goes directly to
+In the text CLI, memory mode controls the entire Redis path. With memory off, the current message goes directly to
 the LLM with no Redis reads, writes, session history, long-term recall, or trip-plan checks. Turning
 memory off does not delete anything already stored. With memory on, the existing session and
 long-term-memory behaviour resumes.

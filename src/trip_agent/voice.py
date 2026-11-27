@@ -16,7 +16,11 @@ from trip_agent.livekit_agent import MemoryAgent, attach_memory
 from trip_agent.livekit_memory import MemoryOptions, RedisConversationMemory
 from trip_agent.voice_config import VoiceSettings, load_voice_settings, resolve_identity
 
+# Speech starts only once the first sentence is complete, so a short opening sentence
+# reaches the TTS sooner. LiveKit merges sentences under 20 characters into the next one,
+# hence "five to eight words" rather than a one-word opener like "Great!".
 VOICE_INSTRUCTIONS = """You are a friendly AI trip adviser having a spoken conversation.
+Start every reply with one short sentence of about five to eight words, then continue.
 Give short, natural replies without Markdown, lists of links, or other visual formatting.
 Help with destinations, interests, budget, dietary needs, accessibility, pace, and departure city.
 Ask one focused question when a useful detail is missing. Use relevant remembered preferences.

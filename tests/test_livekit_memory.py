@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -129,7 +130,8 @@ def test_recall_merges_owner_scoped_profile_first_and_deduplicates() -> None:
             assert result.text.count("Prefers quiet places") == 1
             assert result.text.index("Prefers quiet places") < result.text.index("Enjoyed Kyoto")
             assert "Other person's" not in result.text
-            assert service.searches == [
+            # The searches run concurrently, so only their content is fixed, not arrival order.
+            assert sorted(service.searches, key=lambda search: "text" in search) == [
                 {
                     "filter": {"ownerId": {"eq": "sam"}, "namespace": {"eq": "profile"}},
                     "limit": 100,
@@ -141,6 +143,85 @@ def test_recall_merges_owner_scoped_profile_first_and_deduplicates() -> None:
                     "similarityThreshold": 0.7,
                 },
             ]
+            await memory.aclose()
+
+    asyncio.run(run())
+
+
+def test_recall_runs_profile_and_semantic_searches_concurrently() -> None:
+    """Each search waits until both are in flight, which only concurrent recall satisfies."""
+
+    async def run() -> None:
+        service = MemoryService()
+        service.profile = [memory_row("profile", "Usually travels from Glasgow")]
+        service.semantic = [memory_row("learned", "Enjoys quiet coastal towns")]
+        both_in_flight = asyncio.Event()
+        in_flight = 0
+
+        async def wait_for_both(request: httpx.Request) -> httpx.Response:
+            nonlocal in_flight
+            in_flight += 1
+            if in_flight == 2:
+                both_in_flight.set()
+            await both_in_flight.wait()
+            return service.respond(request)
+
+        service.handler = wait_for_both
+        async with client_for(service) as (client, _):
+            memory = RedisConversationMemory(
+                client,
+                owner_id="sam",
+                session_id="call",
+                options=MemoryOptions(profile_namespace="profile", recall_timeout=0.5),
+            )
+            result = await memory.recall("Where next?")
+            assert result.available
+            assert result.text.index("Glasgow") < result.text.index("coastal")
+            await memory.aclose()
+
+    asyncio.run(run())
+
+
+def test_recall_is_unavailable_when_one_concurrent_search_fails() -> None:
+    async def run() -> None:
+        service = MemoryService()
+        service.profile = [memory_row("profile", "Usually travels from Glasgow")]
+
+        async def fail_semantic(request: httpx.Request) -> httpx.Response:
+            if "text" in json.loads(request.content):
+                return httpx.Response(503, text=SECRET)
+            return service.respond(request)
+
+        service.handler = fail_semantic
+        async with client_for(service) as (client, _):
+            memory = RedisConversationMemory(
+                client,
+                owner_id="sam",
+                session_id="call",
+                options=MemoryOptions(profile_namespace="profile"),
+            )
+            assert await memory.recall("Where next?") == RecallResult(text="", available=False)
+            await memory.aclose()
+
+    asyncio.run(run())
+
+
+def test_recall_does_not_hide_a_bug_alongside_a_provider_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with client_for(MemoryService()) as (client, _):
+            # Fail both SDK calls in one event-loop turn before either can cancel the other.
+            search = AsyncMock(side_effect=[httpx.ConnectError("offline"), TypeError("bad query")])
+            monkeypatch.setattr(client, "search_long_term_memory_async", search)
+            memory = RedisConversationMemory(
+                client,
+                owner_id="sam",
+                session_id="call",
+                options=MemoryOptions(profile_namespace="profile"),
+            )
+            with pytest.raises(TypeError, match="bad query"):
+                await memory.recall("Where next?")
             await memory.aclose()
 
     asyncio.run(run())

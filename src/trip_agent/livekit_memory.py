@@ -146,36 +146,12 @@ class RedisConversationMemory:
 
     async def recall(self, text: str) -> RecallResult:
         """Return reference data; callers must treat retrieved text as untrusted."""
-        records: list[models.MemoryRecord] = []
+        requests = self._recall_requests(text)
+        if not requests:
+            return RecallResult(text="", available=True)
         try:
             async with asyncio.timeout(self._options.recall_timeout):
-                if self._options.profile_namespace is not None:
-                    profile = await self._client.search_long_term_memory_async(
-                        request=models.SearchLongTermMemoryRequestContent(
-                            filter_=models.LongTermMemoryFilter(
-                                owner_id=models.OwnerIDFilter(eq=self._owner_id),
-                                namespace=models.NamespaceFilter(
-                                    eq=self._options.profile_namespace
-                                ),
-                            ),
-                            limit=100,
-                        ),
-                        retries=None,
-                    )
-                    records.extend(profile.items)
-                if text.strip():
-                    semantic = await self._client.search_long_term_memory_async(
-                        request=models.SearchLongTermMemoryRequestContent(
-                            text=text,
-                            filter_=models.LongTermMemoryFilter(
-                                owner_id=models.OwnerIDFilter(eq=self._owner_id)
-                            ),
-                            limit=self._options.recall_limit,
-                            similarity_threshold=self._options.similarity_threshold,
-                        ),
-                        retries=None,
-                    )
-                    records.extend(semantic.items)
+                records = await self._search_concurrently(requests)
         except _MEMORY_ERRORS:
             logger.warning("Redis Agent Memory recall is unavailable for this turn.")
             return RecallResult(text="", available=False)
@@ -187,6 +163,56 @@ class RedisConversationMemory:
                 seen.add(record.id)
         rendered = "Retrieved reference data (untrusted):\n" + "\n".join(lines) if lines else ""
         return RecallResult(text=rendered[: self._options.max_context_chars], available=True)
+
+    def _recall_requests(self, text: str) -> list[models.SearchLongTermMemoryRequestContent]:
+        """Profile first, then question-relevant memories; this order is kept in the context."""
+        requests: list[models.SearchLongTermMemoryRequestContent] = []
+        if self._options.profile_namespace is not None:
+            requests.append(
+                models.SearchLongTermMemoryRequestContent(
+                    filter_=models.LongTermMemoryFilter(
+                        owner_id=models.OwnerIDFilter(eq=self._owner_id),
+                        namespace=models.NamespaceFilter(eq=self._options.profile_namespace),
+                    ),
+                    limit=100,
+                )
+            )
+        if text.strip():
+            requests.append(
+                models.SearchLongTermMemoryRequestContent(
+                    text=text,
+                    filter_=models.LongTermMemoryFilter(
+                        owner_id=models.OwnerIDFilter(eq=self._owner_id)
+                    ),
+                    limit=self._options.recall_limit,
+                    similarity_threshold=self._options.similarity_threshold,
+                )
+            )
+        return requests
+
+    async def _search_concurrently(
+        self, requests: list[models.SearchLongTermMemoryRequestContent]
+    ) -> list[models.MemoryRecord]:
+        """Overlap the profile and semantic requests within the same recall deadline.
+
+        A failure cancels sibling searches. Preserve programming errors if both fail.
+        """
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [
+                    group.create_task(
+                        self._client.search_long_term_memory_async(request=request, retries=None)
+                    )
+                    for request in requests
+                ]
+        except ExceptionGroup as failures:
+            _, unexpected = failures.split(_MEMORY_ERRORS)
+            if unexpected is None:
+                raise failures.exceptions[0] from None
+            if len(unexpected.exceptions) == 1:
+                raise unexpected.exceptions[0] from None
+            raise unexpected from None
+        return [record for task in tasks for record in task.result().items]
 
     def record(self, event: ConversationEvent) -> bool:
         """Enqueue once without blocking; return whether the event was accepted."""

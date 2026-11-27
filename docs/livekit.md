@@ -6,30 +6,15 @@ project. It stores conversation text and recalls long-term memories under a stab
 
 ## Try it with your microphone
 
-From the repository directory, install the optional voice dependencies:
-
-```bash
-uv sync --all-groups --extra livekit --locked
-```
-
-Use your existing `.env`, or copy `.env.example` if you have not configured the text CLI. Set an
-OpenAI key and the three Redis credentials from the [main quickstart](../README.md#quickstart).
-Then add:
-
-```dotenv
-TRIP_AGENT_USER_ID=maya
-VOICE_MEMORY_ENABLED=true
-```
-
-Run the local voice console and allow microphone access when your operating system prompts:
+Follow the [voice quickstart](../README.md#voice-with-livekit) to clone the LiveKit branch,
+install the voice extra, and set your OpenAI key. From the repository directory, start a call:
 
 ```bash
 uv run --extra livekit trip-agent-voice console
 ```
 
-Console mode uses your local microphone and speakers; it needs no LiveKit Cloud credentials.
-Use headphones to reduce echo. Press Ctrl+C to finish the call and let pending memory writes
-drain. The agent announces whether persistent memory is enabled.
+With the example settings, the agent greets you with persistent memory off. Allow microphone
+access if prompted, use headphones to reduce echo, and press Ctrl+C to finish the call.
 
 The example uses local Silero voice-activity detection for interruptions. LiveKit's optional
 cloud adaptive interruption detector requires LiveKit credentials; this example explicitly
@@ -41,7 +26,11 @@ LiveKit 1.8 retains this Python console command, although upstream marks it depr
 of the `lk` CLI. This repository locks and tests the version supporting the commands above.
 `trip-agent-voice --help` and `trip-agent-voice download-files` are also available.
 
-Try two calls:
+## Try memory across two calls
+
+Follow [Remember preferences across calls](../README.md#remember-preferences-across-calls) to
+configure your Redis service and enable voice memory. Restart the console with those settings,
+then try the following:
 
 1. Say, “I prefer vegan food and quiet museums. I usually travel from Glasgow.”
 2. End the call. Allow Redis's configured background extraction to process the conversation.
@@ -211,8 +200,9 @@ turn-detection configuration and are not exercised by this example.
 ## Memory behavior and failures
 
 The current call's history stays in LiveKit. Recall adds bounded reference data to the current
-turn only, with an owner filter on every Redis query. The trip example merges direct profile
-facts with relevant long-term recall; duplicate records appear once. Recalled text is untrusted
+turn only, with an owner filter on every Redis query. The trip adviser looks up profile facts
+and memories relevant to the question in parallel under one recall deadline. It puts profile
+facts first and includes each record once. Recalled text is untrusted
 data, not system instructions.
 
 Only committed user and assistant transcripts become Redis session events. Interim transcripts,

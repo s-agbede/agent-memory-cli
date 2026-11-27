@@ -9,7 +9,7 @@ so the most valuable contributions keep it small, readable, and faithful to the 
 You need Python 3.12+ and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/<your-username>/agent-memory-cli.git
+git clone --branch feat/livekit-voice https://github.com/s-agbede/agent-memory-cli.git
 cd agent-memory-cli
 uv sync --all-groups --extra livekit --locked
 cp .env.example .env   # then fill in your own credentials
@@ -54,7 +54,7 @@ RUN_REDIS_INTEGRATION=1 uv run pytest tests/test_integration.py -v
 
 ## Pull requests
 
-1. Branch off `main`.
+1. Base changes to the LiveKit demo on `feat/livekit-voice`.
 2. Keep the change as small as it can be while still being coherent.
 3. Describe what changed and why, and note anything you deliberately left out.
 4. Make sure no secrets are included. `.env` is gitignored — please keep it that way, and never
